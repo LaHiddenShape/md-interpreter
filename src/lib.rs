@@ -89,6 +89,13 @@ impl Reply {
         }
     }
 
+    fn uncached(self) -> Self {
+        Reply {
+            cache_control: NO_CACHE,
+            ..self
+        }
+    }
+
     fn redirect(location: String) -> Self {
         Reply {
             status: 308,
@@ -101,7 +108,15 @@ impl Reply {
 }
 
 fn not_found() -> Reply {
-    Reply::error(404, "404 — page not found")
+    let body = "<h1>Page not found</h1>\n\
+                <p>This page does not exist, or is no longer published.</p>\n\
+                <p><a href=\"/\">Back to the notes</a></p>";
+    Reply {
+        status: 404,
+        // Absolute root: the missing page may be at any depth.
+        ..Reply::html(page("Page not found", body, "/", Some(&[])))
+    }
+    .uncached()
 }
 
 /// Answers a request for `path`, as it appears in the URL (percent-encoded).
@@ -111,6 +126,10 @@ pub fn respond(path: &str) -> Reply {
     };
     if let Some(reply) = asset(&target) {
         return reply;
+    }
+    if target == "favicon.ico" {
+        // Pages declare favicon.svg; answer the old default without asking GitHub.
+        return Reply::redirect("/favicon.svg".to_string());
     }
     let github = match GitHub::from_env() {
         Ok(github) => github,
@@ -160,6 +179,7 @@ macro_rules! assets {
 /// Site assets: style sheet and KaTeX (math rendering).
 const ASSETS: &[(&str, &[u8])] = assets![
     "style.css",
+    "favicon.svg",
     "katex/katex.min.css",
     "katex/katex.min.js",
     "katex/fonts/KaTeX_AMS-Regular.woff2",
@@ -189,6 +209,7 @@ fn asset(target: &str) -> Option<Reply> {
     let content_type = match path.rsplit('.').next() {
         Some("css") => "text/css; charset=utf-8",
         Some("js") => "text/javascript",
+        Some("svg") => "image/svg+xml",
         _ => "font/woff2",
     };
     Some(Reply::file(content_type, body.to_vec()))
@@ -272,6 +293,8 @@ struct Note {
     /// Date of its last commit, ISO 8601 (sorts as text).
     date: String,
     host: bool,
+    /// For a folder: the number of notes it holds, at any depth.
+    count: Option<usize>,
 }
 
 fn route(github: &GitHub, target: &str) -> Result<Option<Reply>, String> {
@@ -382,14 +405,22 @@ fn load(github: &GitHub, notes: &[&Source]) -> Result<Vec<(Note, String)>, Strin
                 href: source.href.clone(),
                 date,
                 host: source.host,
+                count: None,
             };
             (note, text)
         })
         .collect())
 }
 
+/// Folders first, then the most recent first.
 fn sort(notes: &mut [Note]) {
-    notes.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.title.cmp(&b.title)));
+    notes.sort_by(|a, b| {
+        b.count
+            .is_some()
+            .cmp(&a.count.is_some())
+            .then_with(|| b.date.cmp(&a.date))
+            .then_with(|| a.title.cmp(&b.title))
+    });
 }
 
 /// Page of a folder, or the home page for ``: its notes and its sub-folders.
@@ -422,12 +453,14 @@ fn folder_page(github: &GitHub, folder: &str, notes: &[Source]) -> Result<Reply,
                     sub.date = note.date;
                 }
                 sub.host &= note.host;
+                sub.count = sub.count.map(|n| n + 1);
             }
             None => subfolders.push(Note {
                 title: format!("{name}/"),
                 href,
                 date: note.date,
                 host: note.host,
+                count: Some(1),
             }),
         }
     }
@@ -450,13 +483,14 @@ fn folder_page(github: &GitHub, folder: &str, notes: &[Source]) -> Result<Reply,
         (true, true) => "<p>No notes yet.</p>".to_string(),
         (true, false) => String::new(),
     };
-    let body = format!("{heading}\n{list}");
     if folder.is_empty() {
-        return Ok(Reply::html(page(SITE_TITLE, &body, "", None, false)));
+        let body = format!("{heading}\n{list}");
+        return Ok(Reply::html(page(SITE_TITLE, &body, "", None)));
     }
+    let body = format!("{}\n{list}", mark_byline(&heading, all_host));
     let levels = trail_of(parent(folder));
     let trail: Vec<(&str, &str)> = levels.iter().map(|(l, h)| (l.as_str(), h.as_str())).collect();
-    Ok(Reply::html(page(name, &body, &root, Some(&trail), all_host)))
+    Ok(Reply::html(page(name, &body, &root, Some(&trail))))
 }
 
 fn note_page(github: &GitHub, note: &Source) -> Result<Option<Reply>, String> {
@@ -466,13 +500,11 @@ fn note_page(github: &GitHub, note: &Source) -> Result<Option<Reply>, String> {
     let md = String::from_utf8_lossy(&bytes);
     let title = title_of(&md, &note.stem);
     let root = "../".repeat(note.href.matches('/').count());
-    let body = format!(
-        "<article>\n{}\n</article>",
-        rewrite_md_links(&render(&md), &link_root(note, &root))
-    );
+    let html = rewrite_md_links(&render(&md), &link_root(note, &root));
+    let body = format!("<article>\n{}\n</article>", mark_byline(&html, note.host));
     let levels = trail_of(parent(&note.href));
     let trail: Vec<(&str, &str)> = levels.iter().map(|(l, h)| (l.as_str(), h.as_str())).collect();
-    Ok(Some(Reply::html(page(&title, &body, &root, Some(&trail), note.host))))
+    Ok(Some(Reply::html(page(&title, &body, &root, Some(&trail)))))
 }
 
 // ---------- Pages ----------
@@ -511,14 +543,19 @@ fn note_list(notes: &[Note], base: &str) -> String {
         .iter()
         .map(|n| {
             let href = n.href.strip_prefix(base).unwrap_or(&n.href);
-            let time = format!("<time>{}</time>", n.date.get(..10).unwrap_or(""));
-            let meta = if n.host {
-                format!("<span class=\"meta\">{HOST_TAG} {time}</span>")
-            } else {
-                time
-            };
+            let mut meta = String::new();
+            if let Some(count) = n.count {
+                let s = if count == 1 { "" } else { "s" };
+                meta.push_str(&format!("<span class=\"count\">{count} note{s}</span>"));
+            }
+            if n.host {
+                meta.push_str(HOST_TAG);
+            }
+            meta.push_str(&format!("<time>{}</time>", n.date.get(..10).unwrap_or("")));
+            let class = if n.count.is_some() { " class=\"folder\"" } else { "" };
             format!(
-                "<li><a href=\"{}\">{}</a> {meta}</li>",
+                "<li{class}><a href=\"{}\"><span class=\"title\">{}</span>\
+                 <span class=\"meta\">{meta}</span></a></li>",
                 url_encode(href),
                 escape(&n.title)
             )
@@ -527,16 +564,44 @@ fn note_list(notes: &[Note], base: &str) -> String {
     format!("<ul class=\"notes\">\n{}\n</ul>", items.join("\n"))
 }
 
+/// Shows line 3 of a note (`*projet · 2026-12-26*`, a paragraph in italics
+/// right under the title) as metadata, and puts the host tag of a private
+/// page there too.
+fn mark_byline(html: &str, host: bool) -> String {
+    let tag = if host { HOST_TAG } else { "" };
+    let Some(end) = html.find("</h1>").map(|i| i + "</h1>".len()) else {
+        return if host { format!("<p class=\"byline\">{tag}</p>\n{html}") } else { html.to_string() };
+    };
+    let (head, rest) = html.split_at(end);
+    let rest = rest.trim_start();
+    let line = rest.strip_prefix("<p><em>").and_then(|inner| {
+        let close = inner.find("</em></p>")?;
+        let text = &inner[..close];
+        // The whole paragraph, and a single italic run.
+        (!text.contains("</p>") && !text.contains("</em>"))
+            .then(|| (text, &inner[close + "</em></p>".len()..]))
+    });
+    match line {
+        Some((text, after)) => {
+            let sep = if host { " " } else { "" };
+            format!("{head}\n<p class=\"byline\">{text}{sep}{tag}</p>{after}")
+        }
+        None if host => format!("{head}\n<p class=\"byline\">{tag}</p>\n{rest}"),
+        None => html.to_string(),
+    }
+}
+
 /// Marks a private note, on a local run only.
 const HOST_TAG: &str = "<span class=\"tag\" title=\"Private: not published online\">host</span>";
 
-/// Builds a page. `trail` lists the intermediate levels between the home page and
-/// this page as (label, href relative to the site root); the last one is the parent.
-/// The home page passes `None`. `host` marks a private note.
-fn page(title: &str, body: &str, root: &str, trail: Option<&[(&str, &str)]>, host: bool) -> String {
-    let mut crumbs = format!("<a href=\"{root}index.html\">{}</a>", escape(SITE_TITLE));
-    let mut back = String::new();
+/// Builds a page. `trail` lists the folders between the home page and this
+/// page as (label, href relative to the site root); the last one is the parent.
+/// The header shows them, but not the page itself: its title is right below.
+/// The home page passes `None` and has no breadcrumb.
+fn page(title: &str, body: &str, root: &str, trail: Option<&[(&str, &str)]>) -> String {
+    let mut nav = String::new();
     if let Some(trail) = trail {
+        let mut crumbs = format!("<a href=\"{root}index.html\">{}</a>", escape(SITE_TITLE));
         for (label, href) in trail {
             crumbs.push_str(&format!(
                 "<span class=\"sep\">/</span><a href=\"{root}{}\">{}</a>",
@@ -544,16 +609,10 @@ fn page(title: &str, body: &str, root: &str, trail: Option<&[(&str, &str)]>, hos
                 escape(label)
             ));
         }
-        crumbs.push_str(&format!(
-            "<span class=\"sep\">/</span><span class=\"current\">{}</span>",
-            escape(title)
-        ));
-        if host {
-            crumbs.push_str(HOST_TAG);
-        }
         let parent = trail.last().map_or("index.html".to_string(), |(_, h)| url_encode(h));
-        back = format!(
-            "<a class=\"back\" href=\"{root}{parent}\" title=\"Back (Esc)\" aria-label=\"Back\">←</a>"
+        nav = format!(
+            "<a class=\"back\" href=\"{root}{parent}\" title=\"Back (Esc)\" aria-label=\"Back\">←</a>\
+             <nav class=\"crumbs\">{crumbs}</nav>"
         );
     }
     // KaTeX is only loaded on pages that contain math.
@@ -589,9 +648,10 @@ document.addEventListener("DOMContentLoaded", function () {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
 <link rel="stylesheet" href="{root}style.css">
+<link rel="icon" href="{root}favicon.svg" type="image/svg+xml">
 {math_head}</head>
 <body>
-<header>{back}<nav class="crumbs">{crumbs}</nav></header>
+<header>{nav}</header>
 <main>
 {body}
 </main>
@@ -732,6 +792,15 @@ mod tests {
             ]
         );
         assert!(trail_of("").is_empty());
+        let h = "<h1 id=\"t\">T</h1>\n<p><em>proj · 2026-12-26</em></p>\n<p>Intro</p>";
+        assert_eq!(
+            mark_byline(h, false),
+            "<h1 id=\"t\">T</h1>\n<p class=\"byline\">proj · 2026-12-26</p>\n<p>Intro</p>"
+        );
+        assert!(mark_byline(h, true).contains("2026-12-26 <span class=\"tag\""));
+        let mixed = "<h1 id=\"t\">T</h1>\n<p><em>a</em> b <em>c</em></p>";
+        assert_eq!(mark_byline(mixed, false), mixed);
+        assert!(mark_byline(mixed, true).starts_with("<h1 id=\"t\">T</h1>\n<p class=\"byline\"><span"));
         let note = |href: &str| Source {
             path: String::new(),
             stem: String::new(),

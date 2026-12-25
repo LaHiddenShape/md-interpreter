@@ -1,108 +1,187 @@
-/* Strictly two colours: black on white, or white on black in dark mode. */
+/* Black on white, always; two greys for what comes second. */
 :root {
   --bg: #fff;
   --text: #000;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #000;
-    --text: #fff;
-  }
+  --muted: #6b6b6b; /* dates, metadata, breadcrumb */
+  --soft: #ececec;  /* code backgrounds, rules */
+  --measure: 780px; /* about 80 characters per line */
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }
 
 body {
   margin: 0;
-  padding: 0 16px 80px;
+  padding: 0 20px 96px;
   background: var(--bg);
   color: var(--text);
-  font: 17px/1.65 Georgia, "Iowan Old Style", "Times New Roman", serif;
+  font: 18px/1.7 Georgia, "Iowan Old Style", "Times New Roman", serif;
+  text-rendering: optimizeLegibility;
 }
 
-header, main { max-width: 1000px; margin: 0 auto; }
+header, main { max-width: var(--measure); margin: 0 auto; }
+
+::selection { background: var(--text); color: var(--bg); }
+:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+
+/* ---------- Header ---------- */
 
 header {
-  padding: 28px 0;
-  font: 600 14px/1 system-ui, sans-serif;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 32px;
+  padding: 32px 0 8px;
+  box-sizing: content-box;
+  font: 15px/1.4 system-ui, sans-serif;
 }
-header { display: flex; align-items: center; gap: 12px; }
-header a { text-decoration: none; }
-header .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-header .sep { color: var(--text); }
-header .current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40ch; }
+/* The home page has no breadcrumb: just a little room above the title. */
+header:empty { min-height: 0; padding: 16px 0 0; }
+header .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+header .crumbs a { color: var(--muted); text-decoration: none; }
+header .crumbs a:hover { color: var(--text); }
+header .sep { color: var(--muted); }
 header .back {
-  padding: 4px 8px;
-  border: 1px solid var(--text);
-  border-radius: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--soft);
+  color: var(--text);
+  text-decoration: none;
   line-height: 1;
 }
-header .back:hover { text-decoration: none; background: var(--text); color: var(--bg, #fff); }
-header a:hover { text-decoration: underline; }
+header .back:hover { border-color: var(--text); }
+
+/* ---------- Text ---------- */
 
 h1, h2, h3, h4, h5, h6 {
   font-family: system-ui, sans-serif;
   line-height: 1.25;
+  letter-spacing: -0.01em;
   margin: 2em 0 0.6em;
 }
-h1 { font-size: 2em; margin-top: 0.5em; }
-h2 { font-size: 1.4em; padding-bottom: 0.3em; border-bottom: 1px solid var(--text); }
+h1 { font-size: 2.1em; letter-spacing: -0.02em; margin-top: 0.9em; }
+h2 { font-size: 1.4em; padding-bottom: 0.35em; border-bottom: 1px solid var(--soft); }
 h3 { font-size: 1.15em; }
+h4, h5, h6 { font-size: 1em; }
 
-a { color: var(--text); text-underline-offset: 3px; }
-a:hover { text-decoration-thickness: 2px; }
+/* Line 3 of a note (project · date), and the host tag of a private page. */
+.byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: -0.3em 0 2.2em;
+  font: 15px/1.5 system-ui, sans-serif;
+  color: var(--muted);
+}
+
+a {
+  color: var(--text);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, var(--text) 30%, transparent);
+}
+a:hover { text-decoration-color: var(--text); }
+
 img { max-width: 100%; height: auto; }
-hr { border: 0; border-top: 1px solid var(--text); margin: 2.5em 0; }
+hr { border: 0; border-top: 1px solid var(--soft); margin: 2.5em 0; }
 
-code {
-  font: 0.85em/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  padding: 0.1em 0.35em;
-  border: 1px solid var(--text);
-  border-radius: 4px;
-}
-pre {
-  padding: 14px 16px;
-  border: 1px solid var(--text);
-  border-radius: 6px;
-  overflow-x: auto;
-}
-pre code { padding: 0; border: 0; }
-
-blockquote {
-  margin: 1.2em 0;
-  padding: 0 1.1em;
-  border-left: 3px solid var(--text);
-}
-
-table { display: block; overflow-x: auto; border-collapse: collapse; margin: 1.2em 0; }
-
-/* Math (KaTeX): long formulas scroll sideways instead of widening the page. */
-.katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.2em 0; }
-th, td { border: 1px solid var(--text); padding: 6px 12px; }
-th { font-family: system-ui, sans-serif; font-size: 0.9em; }
-
+ul, ol { padding-left: 1.4em; }
+li + li { margin-top: 0.25em; }
 input[type="checkbox"] { accent-color: var(--text); }
 li.task { list-style: none; margin-left: -1.4em; }
 
-ul.notes { list-style: none; padding: 0; }
-ul.notes li {
+blockquote {
+  margin: 1.4em 0;
+  padding: 0 0 0 1.1em;
+  border-left: 2px solid var(--text);
+}
+
+code {
+  font: 0.84em/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  padding: 0.12em 0.36em;
+  background: var(--soft);
+  border-radius: 3px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+pre {
+  margin: 1.4em 0;
+  padding: 16px 18px;
+  background: var(--soft);
+  border-radius: 4px;
+  overflow-x: auto;
+  line-height: 1.55;
+}
+pre code { padding: 0; background: none; border-radius: 0; }
+
+table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 1.4em 0;
+  font-size: 0.95em;
+}
+th, td {
+  text-align: left;
+  vertical-align: top;
+  padding: 8px 20px 8px 0;
+  border-bottom: 1px solid var(--soft);
+}
+th { font: 600 0.85em/1.4 system-ui, sans-serif; border-bottom-color: var(--text); }
+th:last-child, td:last-child { padding-right: 0; }
+
+/* Math (KaTeX): long formulas scroll sideways instead of widening the page. */
+.katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.2em 0; }
+
+/* ---------- Lists of notes (home and folders) ---------- */
+
+ul.notes { list-style: none; padding: 0; margin: 2em 0 0; border-top: 1px solid var(--soft); }
+ul.notes li { margin: 0; border-bottom: 1px solid var(--soft); }
+ul.notes a {
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
   gap: 16px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--text);
+  padding: 14px 0;
+  text-decoration: none;
 }
-ul.notes time { font: 14px system-ui, sans-serif; white-space: nowrap; }
-ul.notes .meta { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
-
-/* Private note (host/), only seen on a local run. */
-.tag {
-  font: 12px system-ui, sans-serif;
-  border: 1px solid var(--text);
-  padding: 1px 6px;
+/* Same line height for notes (serif) and folders (sans), so rows match. */
+ul.notes .title { min-width: 0; line-height: 28px; }
+ul.notes li.folder .title { font: 600 0.92em/28px system-ui, sans-serif; }
+.byline + ul.notes { margin-top: 1.2em; }
+ul.notes .meta {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-shrink: 0;
+  font: 14px/1.4 system-ui, sans-serif;
+  color: var(--muted);
   white-space: nowrap;
+}
+
+/* Private page (host/), only seen on a local run. */
+.tag {
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  font: 12px/1.5 system-ui, sans-serif;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* ---------- Small screens ---------- */
+
+@media (max-width: 600px) {
+  body { font-size: 17px; padding: 0 18px 72px; }
+  header { padding-top: 20px; }
+  /* Only the parent folder: the back button and its name. */
+  header .crumbs > :not(:last-child) { display: none; }
+  h1 { font-size: 1.8em; }
+  ul.notes a { flex-direction: column; gap: 2px; }
 }
 
 /* ---------- Motion ---------- */
@@ -118,17 +197,11 @@ header { view-transition-name: site-header; }
 
 html { scroll-behavior: smooth; }
 
-a {
-  text-decoration-color: color-mix(in srgb, var(--text) 35%, transparent);
-  transition: text-decoration-color 180ms ease, text-decoration-thickness 180ms ease;
-}
-a:hover { text-decoration-color: var(--text); }
-header a { text-decoration: underline; text-decoration-color: transparent; }
-header a:hover { text-decoration-color: var(--text); }
-header .back { text-decoration: none; transition: background-color 160ms ease, color 160ms ease; }
-
-ul.notes li a { transition: padding-left 220ms cubic-bezier(.2,.7,.2,1); }
-ul.notes li:hover a { padding-left: 8px; }
+a { transition: text-decoration-color 180ms ease; }
+header .crumbs a { transition: color 160ms ease; }
+header .back { transition: border-color 160ms ease; }
+ul.notes a { transition: padding-left 220ms cubic-bezier(.2,.7,.2,1); }
+ul.notes a:hover { padding-left: 8px; }
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
