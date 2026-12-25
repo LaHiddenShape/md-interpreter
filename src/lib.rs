@@ -4,12 +4,21 @@
 //! request reads the notes through the GitHub API and renders them on the fly.
 //! Vercel's CDN keeps the rendered pages for a minute (see `PAGE_CACHE`).
 //!
+//! The notes repository has two top folders, merged into one site:
+//!   online/  published notes, the only ones served on Vercel
+//!   host/    private notes, shown only on a local run with SHOW_HOST_NOTES=1
+//! A note keeps its URL when it moves from one folder to the other.
+//!
 //! Configuration, through environment variables:
-//!   GITHUB_TOKEN  read-only token ("Contents: read") on the notes repository
-//!   NOTES_REPO    the notes repository, as owner/name
+//!   GITHUB_TOKEN     read-only token ("Contents: read") on the notes repository
+//!   NOTES_REPO       the notes repository, as owner/name
+//!   SHOW_HOST_NOTES  1 to also show host/ (ignored on Vercel)
 
 mod github;
 mod markdown;
+
+use std::collections::HashSet;
+use std::env;
 
 use github::GitHub;
 use markdown::{escape, render};
@@ -181,13 +190,75 @@ fn asset(target: &str) -> Option<Reply> {
     Some(Reply::file(content_type, body.to_vec()))
 }
 
+// ---------- Notes folders ----------
+
+const ONLINE: &str = "online";
+const HOST: &str = "host";
+const SHOW_HOST_ENV: &str = "SHOW_HOST_NOTES";
+/// Variables that only exist on Vercel's servers.
+const VERCEL_VARS: &[&str] = &["VERCEL", "VERCEL_ENV", "VERCEL_URL", "VERCEL_IPC_PATH"];
+
+/// True when the private `host/` notes may be shown. It fails closed: they
+/// are shown only when asked for (SHOW_HOST_NOTES=1) and never on Vercel,
+/// so a missing or misplaced variable hides them instead of publishing them.
+fn show_host() -> bool {
+    let asked = env::var(SHOW_HOST_ENV).is_ok_and(|v| v.trim() == "1");
+    let on_vercel = VERCEL_VARS.iter().any(|v| env::var_os(v).is_some());
+    if asked && on_vercel {
+        eprintln!("warning: {SHOW_HOST_ENV} is ignored on Vercel, host/ stays private");
+    }
+    asked && !on_vercel
+}
+
+/// A file of the site: its path inside `online/` or `host/`, and in the repository.
+struct File {
+    rel: String,
+    path: String,
+    host: bool,
+}
+
+/// The files of `online/` (and of `host/` when allowed), hidden ones excluded.
+/// Everything else in the repository is never served. If both folders hold
+/// the same path, the online one wins.
+fn site_files(github: &GitHub) -> Result<Vec<File>, String> {
+    let mut roots = vec![(ONLINE, false)];
+    if show_host() {
+        roots.push((HOST, true));
+    }
+    let tree = github.tree()?;
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
+    for (root, host) in roots {
+        let prefix = format!("{root}/");
+        for path in &tree {
+            let Some(rel) = path.strip_prefix(&prefix) else { continue };
+            if rel.split('/').any(|part| part.starts_with('.')) {
+                continue;
+            }
+            if !seen.insert(rel.to_string()) {
+                eprintln!("warning: {path} is hidden by {ONLINE}/{rel}");
+                continue;
+            }
+            files.push(File {
+                rel: rel.to_string(),
+                path: path.clone(),
+                host,
+            });
+        }
+    }
+    Ok(files)
+}
+
 // ---------- Routing ----------
 
 /// A note of the repository and the URL it is served at.
 struct Source {
+    /// Path in the repository.
     path: String,
+    /// Path inside its folder, without `.md`.
     stem: String,
     href: String,
+    host: bool,
 }
 
 /// A note as shown in a list.
@@ -196,28 +267,26 @@ struct Note {
     href: String,
     /// Date of its last commit, ISO 8601 (sorts as text).
     date: String,
+    host: bool,
 }
 
 fn route(github: &GitHub, target: &str) -> Result<Option<Reply>, String> {
-    let files: Vec<String> = github
-        .tree()?
-        .into_iter()
-        .filter(|p| !p.split('/').any(|part| part.starts_with('.')))
-        .collect();
+    let files = site_files(github)?;
     let notes: Vec<Source> = files
         .iter()
-        .filter_map(|path| {
-            let stem = path.strip_suffix(".md")?;
+        .filter_map(|file| {
+            let stem = file.rel.strip_suffix(".md")?;
             Some(Source {
-                path: path.clone(),
+                path: file.path.clone(),
                 stem: stem.to_string(),
                 href: format!("{}.html", output_stem(stem)),
+                host: file.host,
             })
         })
         .collect();
     let mut folders: Vec<&str> = files
         .iter()
-        .filter_map(|p| p.strip_suffix(".md").and_then(split_folder))
+        .filter_map(|f| f.rel.strip_suffix(".md").and_then(split_folder))
         .map(|(folder, _)| folder)
         .collect();
     folders.sort_unstable();
@@ -244,8 +313,8 @@ fn route(github: &GitHub, target: &str) -> Result<Option<Reply>, String> {
         .find(|(ext, _)| Some(*ext) == extension.as_deref())
         .map(|(_, t)| *t);
     if let Some(content_type) = raw_type {
-        if files.iter().any(|p| p == target) {
-            return Ok(github.file(target)?.map(|body| Reply::file(content_type, body)));
+        if let Some(file) = files.iter().find(|f| f.rel == target) {
+            return Ok(github.file(&file.path)?.map(|body| Reply::file(content_type, body)));
         }
     }
     Ok(None)
@@ -262,6 +331,7 @@ fn load(github: &GitHub, notes: &[&Source]) -> Result<Vec<Note>, String> {
             title: title_of(&text, &source.stem),
             href: source.href.clone(),
             date,
+            host: source.host,
         })
         .collect())
 }
@@ -280,24 +350,30 @@ fn sort(notes: &mut [Note]) {
 fn home(github: &GitHub, notes: &[Source], folders: &[&str]) -> Result<Reply, String> {
     let all: Vec<&Source> = notes.iter().collect();
     let mut top = Vec::new();
-    // Each virtual folder is listed once, dated by its latest note.
-    let mut groups: Vec<(&str, String)> = Vec::new();
+    // Each virtual folder is listed once, dated by its latest note, and
+    // marked host only if all its notes are.
+    let mut groups: Vec<(&str, String, bool)> = Vec::new();
     for note in load(github, &all)? {
         let folder = folder_of(&note.href).and_then(|f| folders.iter().copied().find(|v| *v == f));
         match folder {
-            Some(f) => match groups.iter_mut().find(|(name, _)| *name == f) {
-                Some((_, date)) if *date < note.date => *date = note.date,
-                Some(_) => {}
-                None => groups.push((f, note.date)),
+            Some(f) => match groups.iter_mut().find(|(name, _, _)| *name == f) {
+                Some((_, date, host)) => {
+                    if *date < note.date {
+                        *date = note.date;
+                    }
+                    *host &= note.host;
+                }
+                None => groups.push((f, note.date, note.host)),
             },
             None => top.push(note),
         }
     }
-    for (name, date) in groups {
+    for (name, date, host) in groups {
         top.push(Note {
             title: format!("{name}/"),
             href: format!("{name}/index.html"),
             date,
+            host,
         });
     }
     sort(&mut top);
@@ -312,7 +388,7 @@ fn home(github: &GitHub, notes: &[Source], folders: &[&str]) -> Result<Reply, St
         escape(SITE_TITLE),
         escape(INDEX_INTRO)
     );
-    Ok(Reply::html(page(SITE_TITLE, &body, "", None)))
+    Ok(Reply::html(page(SITE_TITLE, &body, "", None, false)))
 }
 
 fn folder_page(github: &GitHub, folder: &str, notes: &[Source]) -> Result<Reply, String> {
@@ -327,7 +403,7 @@ fn folder_page(github: &GitHub, folder: &str, notes: &[Source]) -> Result<Reply,
         escape(folder),
         note_list(&list, &format!("{folder}/"))
     );
-    Ok(Reply::html(page(folder, &body, "../", Some(&[]))))
+    Ok(Reply::html(page(folder, &body, "../", Some(&[]), false)))
 }
 
 fn note_page(github: &GitHub, note: &Source) -> Result<Option<Reply>, String> {
@@ -348,7 +424,7 @@ fn note_page(github: &GitHub, note: &Source) -> Result<Option<Reply>, String> {
         None => Vec::new(),
     };
     let trail: Vec<(&str, &str)> = parent.iter().map(|(l, h)| (*l, h.as_str())).collect();
-    Ok(Some(Reply::html(page(&title, &body, &root, Some(&trail)))))
+    Ok(Some(Reply::html(page(&title, &body, &root, Some(&trail), note.host))))
 }
 
 // ---------- Pages ----------
@@ -387,21 +463,29 @@ fn note_list(notes: &[Note], base: &str) -> String {
         .iter()
         .map(|n| {
             let href = n.href.strip_prefix(base).unwrap_or(&n.href);
+            let time = format!("<time>{}</time>", n.date.get(..10).unwrap_or(""));
+            let meta = if n.host {
+                format!("<span class=\"meta\">{HOST_TAG} {time}</span>")
+            } else {
+                time
+            };
             format!(
-                "<li><a href=\"{}\">{}</a> <time>{}</time></li>",
+                "<li><a href=\"{}\">{}</a> {meta}</li>",
                 url_encode(href),
-                escape(&n.title),
-                n.date.get(..10).unwrap_or("")
+                escape(&n.title)
             )
         })
         .collect();
     format!("<ul class=\"notes\">\n{}\n</ul>", items.join("\n"))
 }
 
+/// Marks a private note, on a local run only.
+const HOST_TAG: &str = "<span class=\"tag\" title=\"Private: not published online\">host</span>";
+
 /// Builds a page. `trail` lists the intermediate levels between the home page and
 /// this page as (label, href relative to the site root); the last one is the parent.
-/// The home page passes `None`.
-fn page(title: &str, body: &str, root: &str, trail: Option<&[(&str, &str)]>) -> String {
+/// The home page passes `None`. `host` marks a private note.
+fn page(title: &str, body: &str, root: &str, trail: Option<&[(&str, &str)]>, host: bool) -> String {
     let mut crumbs = format!("<a href=\"{root}index.html\">{}</a>", escape(SITE_TITLE));
     let mut back = String::new();
     if let Some(trail) = trail {
@@ -416,6 +500,9 @@ fn page(title: &str, body: &str, root: &str, trail: Option<&[(&str, &str)]>) -> 
             "<span class=\"sep\">/</span><span class=\"current\">{}</span>",
             escape(title)
         ));
+        if host {
+            crumbs.push_str(HOST_TAG);
+        }
         let parent = trail.last().map_or("index.html".to_string(), |(_, h)| url_encode(h));
         back = format!(
             "<a class=\"back\" href=\"{root}{parent}\" title=\"Back (Esc)\" aria-label=\"Back\">←</a>"

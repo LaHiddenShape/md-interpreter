@@ -95,6 +95,15 @@ ul.notes li {
   border-bottom: 1px solid var(--text);
 }
 ul.notes time { font: 14px system-ui, sans-serif; white-space: nowrap; }
+ul.notes .meta { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+
+/* Private note (host/), only seen on a local run. */
+.tag {
+  font: 12px system-ui, sans-serif;
+  border: 1px solid var(--text);
+  padding: 1px 6px;
+  white-space: nowrap;
+}
 
 /* ---------- Motion ---------- */
 
