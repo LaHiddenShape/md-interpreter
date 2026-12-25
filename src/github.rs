@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde_json::Value;
+use ureq::config::RedirectAuthHeaders;
 use ureq::http::Response;
 use ureq::{Agent, Body};
 
@@ -32,6 +33,9 @@ fn agent() -> &'static Agent {
         Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))
             .http_status_as_error(false)
+            // GitHub redirects renamed owners and repositories within
+            // api.github.com: keep the token there, never on another host.
+            .redirect_auth_headers(RedirectAuthHeaders::SameHost)
             .build()
             .into()
     })
@@ -43,7 +47,8 @@ impl GitHub {
         let var = |key: &str| {
             env::var(key)
                 .ok()
-                .map(|v| v.trim().to_string())
+                // Quotes pasted along with the value are not part of it.
+                .map(|v| v.trim().trim_matches(['"', '\'']).trim().to_string())
                 .filter(|v| !v.is_empty())
                 .ok_or(format!("{key} is not set"))
         };
@@ -67,7 +72,10 @@ impl GitHub {
             self.owner, self.name
         );
         let body = self.get(&url, "application/vnd.github+json")?.ok_or_else(|| {
-            format!("{REPO_ENV}: repository not found, or the token cannot read it")
+            format!(
+                "{REPO_ENV}={}/{}: repository not found, or the token cannot read it",
+                self.owner, self.name
+            )
         })?;
         let tree: Value = serde_json::from_slice(&body).map_err(|e| format!("tree: {e}"))?;
         if tree["truncated"] == true {
