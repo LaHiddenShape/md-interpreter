@@ -16,6 +16,13 @@ Only two top folders of the notes repository are read, and merged into one site:
 A note keeps its URL when it moves from one folder to the other: to publish
 `host/x.md`, move it to `online/x.md`.
 
+Inside them, every directory is a folder of the site, at any depth:
+`online/projet/a.md` is served at `/projet/a.html`, and `/projet/` lists the
+folder's notes and sub-folders. An `index.md` in a directory becomes the
+introduction of its folder page. Images next to a note are served too, and
+links between notes use relative paths (`[see](other.md)`, `../up.md`). A
+top-level `projet.a.md` also goes to the folder `projet/`.
+
 ## Layout
 
 - `src/main.rs`: the server (`vercel_runtime`); Vercel sends it every request.

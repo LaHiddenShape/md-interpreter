@@ -9,6 +9,10 @@
 //!   host/    private notes, shown only on a local run with SHOW_HOST_NOTES=1
 //! A note keeps its URL when it moves from one folder to the other.
 //!
+//! Inside them, every directory is a folder of the site, at any depth, with a
+//! page listing its notes and sub-folders (and its `index.md` as introduction).
+//! A top-level `folder.name.md` also goes to the folder `folder`.
+//!
 //! Configuration, through environment variables:
 //!   GITHUB_TOKEN     read-only token ("Contents: read") on the notes repository
 //!   NOTES_REPO       the notes repository, as owner/name
@@ -17,7 +21,7 @@
 mod github;
 mod markdown;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::env;
 
 use github::GitHub;
@@ -255,13 +259,13 @@ fn site_files(github: &GitHub) -> Result<Vec<File>, String> {
 struct Source {
     /// Path in the repository.
     path: String,
-    /// Path inside its folder, without `.md`.
+    /// Path inside `online/` or `host/`, without `.md`.
     stem: String,
     href: String,
     host: bool,
 }
 
-/// A note as shown in a list.
+/// A note or a folder, as shown in a list.
 struct Note {
     title: String,
     href: String,
@@ -284,23 +288,15 @@ fn route(github: &GitHub, target: &str) -> Result<Option<Reply>, String> {
             })
         })
         .collect();
-    let mut folders: Vec<&str> = files
-        .iter()
-        .filter_map(|f| f.rel.strip_suffix(".md").and_then(split_folder))
-        .map(|(folder, _)| folder)
-        .collect();
-    folders.sort_unstable();
-    folders.dedup();
+    let folders = folders_of(&notes);
+    let is_folder = |f: &str| f.is_empty() || folders.iter().any(|x| x == f);
 
-    if target == "index.html" {
-        return home(github, &notes, &folders).map(Some);
+    // The page of a folder is its `index.html`; the home page is the root's.
+    let folder = if target == "index.html" { Some("") } else { target.strip_suffix("/index.html") };
+    if let Some(folder) = folder.filter(|f| is_folder(f)) {
+        return folder_page(github, folder, &notes).map(Some);
     }
-    if let Some(folder) = target.strip_suffix("/index.html") {
-        if folders.contains(&folder) {
-            return folder_page(github, folder, &notes).map(Some);
-        }
-    }
-    if folders.contains(&target) {
+    if !target.is_empty() && is_folder(target) {
         // Relative links of the folder page need the trailing slash.
         return Ok(Some(Reply::redirect(format!("/{}/", url_encode(target)))));
     }
@@ -320,90 +316,147 @@ fn route(github: &GitHub, target: &str) -> Result<Option<Reply>, String> {
     Ok(None)
 }
 
-/// Title, href and date of each note, read in one go.
-fn load(github: &GitHub, notes: &[&Source]) -> Result<Vec<Note>, String> {
+/// Folder holding a page or a folder: `a/b/c.html` → `a/b`, `c.html` → ``
+/// (the root, whose page is the home page).
+fn parent(href: &str) -> &str {
+    href.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+fn folder_href(folder: &str) -> String {
+    if folder.is_empty() {
+        "index.html".to_string()
+    } else {
+        format!("{folder}/index.html")
+    }
+}
+
+/// Every folder that holds a note, at any depth: real directories as well as
+/// the virtual folders of `folder.name.md`.
+fn folders_of(notes: &[Source]) -> Vec<String> {
+    let mut folders = BTreeSet::new();
+    for note in notes {
+        let mut folder = parent(&note.href);
+        while !folder.is_empty() {
+            folders.insert(folder.to_string());
+            folder = parent(folder);
+        }
+    }
+    folders.into_iter().collect()
+}
+
+/// Breadcrumb levels for a page in `folder`: each folder from the top down to
+/// `folder` itself, as (name, href).
+fn trail_of(folder: &str) -> Vec<(String, String)> {
+    let mut trail = Vec::new();
+    let mut path = String::new();
+    for part in folder.split('/').filter(|p| !p.is_empty()) {
+        if !path.is_empty() {
+            path.push('/');
+        }
+        path.push_str(part);
+        trail.push((part.to_string(), folder_href(&path)));
+    }
+    trail
+}
+
+/// Base for flat links (`[x](other.md)`): a virtual-folder note resolves them
+/// from the notes root, any other note from its own folder.
+fn link_root(note: &Source, root: &str) -> String {
+    if split_folder(&note.stem).is_some() {
+        root.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Title, date and text of each note, read in one go.
+fn load(github: &GitHub, notes: &[&Source]) -> Result<Vec<(Note, String)>, String> {
     let paths: Vec<&str> = notes.iter().map(|n| n.path.as_str()).collect();
     let infos = github.notes(&paths)?;
     Ok(notes
         .iter()
         .zip(infos)
-        .map(|(source, (text, date))| Note {
-            title: title_of(&text, &source.stem),
-            href: source.href.clone(),
-            date,
-            host: source.host,
+        .map(|(source, (text, date))| {
+            let note = Note {
+                title: title_of(&text, &source.stem),
+                href: source.href.clone(),
+                date,
+                host: source.host,
+            };
+            (note, text)
         })
         .collect())
-}
-
-/// The virtual folder a page belongs to: `folder/name.html` → `folder`.
-fn folder_of(href: &str) -> Option<&str> {
-    href.split_once('/')
-        .filter(|(_, rest)| !rest.contains('/'))
-        .map(|(folder, _)| folder)
 }
 
 fn sort(notes: &mut [Note]) {
     notes.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.title.cmp(&b.title)));
 }
 
-fn home(github: &GitHub, notes: &[Source], folders: &[&str]) -> Result<Reply, String> {
-    let all: Vec<&Source> = notes.iter().collect();
-    let mut top = Vec::new();
-    // Each virtual folder is listed once, dated by its latest note, and
-    // marked host only if all its notes are.
-    let mut groups: Vec<(&str, String, bool)> = Vec::new();
-    for note in load(github, &all)? {
-        let folder = folder_of(&note.href).and_then(|f| folders.iter().copied().find(|v| *v == f));
-        match folder {
-            Some(f) => match groups.iter_mut().find(|(name, _, _)| *name == f) {
-                Some((_, date, host)) => {
-                    if *date < note.date {
-                        *date = note.date;
-                    }
-                    *host &= note.host;
+/// Page of a folder, or the home page for ``: its notes and its sub-folders.
+/// A sub-folder is dated by its latest note and marked host only if all its
+/// notes are. An `index.md` in the folder is shown as its introduction.
+fn folder_page(github: &GitHub, folder: &str, notes: &[Source]) -> Result<Reply, String> {
+    let prefix = if folder.is_empty() { String::new() } else { format!("{folder}/") };
+    let below: Vec<&Source> = notes.iter().filter(|n| n.href.starts_with(&prefix)).collect();
+    let index_href = folder_href(folder);
+    let index = below.iter().copied().find(|n| n.href == index_href);
+
+    let mut intro = None;
+    let mut entries: Vec<Note> = Vec::new();
+    let mut subfolders: Vec<Note> = Vec::new();
+    let mut all_host = true;
+    for (note, text) in load(github, &below)? {
+        all_host &= note.host;
+        if note.href == index_href {
+            intro = Some(text);
+            continue;
+        }
+        let Some((name, _)) = note.href[prefix.len()..].split_once('/') else {
+            entries.push(note);
+            continue;
+        };
+        let href = format!("{prefix}{name}/index.html");
+        match subfolders.iter_mut().find(|s| s.href == href) {
+            Some(sub) => {
+                if sub.date < note.date {
+                    sub.date = note.date;
                 }
-                None => groups.push((f, note.date, note.host)),
-            },
-            None => top.push(note),
+                sub.host &= note.host;
+            }
+            None => subfolders.push(Note {
+                title: format!("{name}/"),
+                href,
+                date: note.date,
+                host: note.host,
+            }),
         }
     }
-    for (name, date, host) in groups {
-        top.push(Note {
-            title: format!("{name}/"),
-            href: format!("{name}/index.html"),
-            date,
-            host,
-        });
-    }
-    sort(&mut top);
+    entries.append(&mut subfolders);
+    sort(&mut entries);
 
-    let list = if top.is_empty() {
-        "<p>No notes yet.</p>".to_string()
-    } else {
-        note_list(&top, "")
+    let root = "../".repeat(folder.split('/').filter(|p| !p.is_empty()).count());
+    let name = folder.rsplit('/').next().unwrap_or(folder);
+    let heading = match (intro, index) {
+        (Some(text), Some(index)) => rewrite_md_links(&render(&text), &link_root(index, &root)),
+        _ if folder.is_empty() => format!(
+            "<h1>{}</h1>\n<p>{}</p>",
+            escape(SITE_TITLE),
+            escape(INDEX_INTRO)
+        ),
+        _ => format!("<h1>{}</h1>", escape(name)),
     };
-    let body = format!(
-        "<h1>{}</h1>\n<p>{}</p>\n{list}",
-        escape(SITE_TITLE),
-        escape(INDEX_INTRO)
-    );
-    Ok(Reply::html(page(SITE_TITLE, &body, "", None, false)))
-}
-
-fn folder_page(github: &GitHub, folder: &str, notes: &[Source]) -> Result<Reply, String> {
-    let inside: Vec<&Source> = notes
-        .iter()
-        .filter(|n| folder_of(&n.href) == Some(folder))
-        .collect();
-    let mut list = load(github, &inside)?;
-    sort(&mut list);
-    let body = format!(
-        "<h1>{}</h1>\n{}",
-        escape(folder),
-        note_list(&list, &format!("{folder}/"))
-    );
-    Ok(Reply::html(page(folder, &body, "../", Some(&[]), false)))
+    let list = match (entries.is_empty(), folder.is_empty()) {
+        (false, _) => note_list(&entries, &prefix),
+        (true, true) => "<p>No notes yet.</p>".to_string(),
+        (true, false) => String::new(),
+    };
+    let body = format!("{heading}\n{list}");
+    if folder.is_empty() {
+        return Ok(Reply::html(page(SITE_TITLE, &body, "", None, false)));
+    }
+    let levels = trail_of(parent(folder));
+    let trail: Vec<(&str, &str)> = levels.iter().map(|(l, h)| (l.as_str(), h.as_str())).collect();
+    Ok(Reply::html(page(name, &body, &root, Some(&trail), all_host)))
 }
 
 fn note_page(github: &GitHub, note: &Source) -> Result<Option<Reply>, String> {
@@ -413,17 +466,12 @@ fn note_page(github: &GitHub, note: &Source) -> Result<Option<Reply>, String> {
     let md = String::from_utf8_lossy(&bytes);
     let title = title_of(&md, &note.stem);
     let root = "../".repeat(note.href.matches('/').count());
-    // Flat links in a virtual-folder note resolve from the notes root.
-    let link_root = if split_folder(&note.stem).is_some() { root.as_str() } else { "" };
     let body = format!(
         "<article>\n{}\n</article>",
-        rewrite_md_links(&render(&md), link_root)
+        rewrite_md_links(&render(&md), &link_root(note, &root))
     );
-    let parent: Vec<(&str, String)> = match split_folder(&note.stem) {
-        Some((folder, _)) => vec![(folder, format!("{folder}/index.html"))],
-        None => Vec::new(),
-    };
-    let trail: Vec<(&str, &str)> = parent.iter().map(|(l, h)| (*l, h.as_str())).collect();
+    let levels = trail_of(parent(&note.href));
+    let trail: Vec<(&str, &str)> = levels.iter().map(|(l, h)| (l.as_str(), h.as_str())).collect();
     Ok(Some(Reply::html(page(&title, &body, &root, Some(&trail), note.host))))
 }
 
@@ -672,8 +720,26 @@ mod tests {
         assert_eq!(output_stem("blueprint.ctlp"), "blueprint/ctlp");
         assert_eq!(output_stem("a.b.c"), "a/b.c");
         assert_eq!(output_stem("sub/x.y"), "sub/x.y");
-        assert_eq!(folder_of("blueprint/ctlp.html"), Some("blueprint"));
-        assert_eq!(folder_of("top.html"), None);
+        assert_eq!(parent("a/b/c.html"), "a/b");
+        assert_eq!(parent("a/b"), "a");
+        assert_eq!(parent("top.html"), "");
+        assert_eq!(folder_href(""), "index.html");
+        assert_eq!(
+            trail_of("a/b"),
+            vec![
+                ("a".to_string(), "a/index.html".to_string()),
+                ("b".to_string(), "a/b/index.html".to_string())
+            ]
+        );
+        assert!(trail_of("").is_empty());
+        let note = |href: &str| Source {
+            path: String::new(),
+            stem: String::new(),
+            href: href.to_string(),
+            host: false,
+        };
+        let notes = [note("a/b/c.html"), note("blueprint/ctlp.html"), note("top.html")];
+        assert_eq!(folders_of(&notes), ["a", "a/b", "blueprint"]);
         assert_eq!(title_of("intro\n# Hello \n", "x"), "Hello");
         assert_eq!(title_of("no heading", "blueprint.ctlp"), "ctlp");
     }
