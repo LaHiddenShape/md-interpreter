@@ -7,9 +7,9 @@ so a pushed note shows up within about a minute.
 
 ## Layout
 
-- `api/site.rs`: the Vercel function; `vercel.json` sends every path to it.
+- `src/main.rs`: the server (`vercel_runtime`); Vercel sends it every request.
 - `src/lib.rs`: routing and pages. `src/github.rs`: GitHub API. `src/markdown.rs`: Markdown → HTML.
-- `public/`: style sheet and KaTeX, served as static files.
+- `public/`: style sheet and KaTeX, embedded in the binary.
 
 ## Configuration
 
@@ -31,6 +31,6 @@ Then open http://localhost:8000.
 
 ## Deploy
 
-Import this repository in Vercel (framework preset *Other*, default build
+Import this repository in Vercel (framework preset *Rust*, default build
 settings) and set the two variables above in the project's environment
-variables (mark `GITHUB_TOKEN` as sensitive).
+variables, for Production only (mark `GITHUB_TOKEN` as sensitive).

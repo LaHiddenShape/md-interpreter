@@ -1,4 +1,4 @@
-//! Vercel function: every request of the site ends up here (see vercel.json).
+//! Entry point on Vercel: every request that is not a static file ends up here.
 //!
 //! Run locally with `cargo run`: the Vercel runtime then listens on
 //! http://localhost:3000 (or on the port given in VERCEL_DEV_PORT).
@@ -11,7 +11,7 @@ async fn main() -> Result<(), Error> {
 }
 
 async fn handler(req: Request) -> Result<Response<ResponseBody>, Error> {
-    let path = md_interpreter::request_path(req.uri().path(), req.uri().query());
+    let path = req.uri().path().to_string();
     // The GitHub client is blocking: keep it off the async threads.
     let reply = tokio::task::spawn_blocking(move || md_interpreter::respond(&path)).await?;
 

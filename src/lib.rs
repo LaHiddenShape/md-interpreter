@@ -11,9 +11,6 @@
 mod github;
 mod markdown;
 
-use std::fs;
-use std::path::Path;
-
 use github::GitHub;
 use markdown::{escape, render};
 
@@ -94,23 +91,12 @@ fn not_found() -> Reply {
     Reply::error(404, "404 — page not found")
 }
 
-/// The path the visitor asked for. On Vercel every request is rewritten to the
-/// function with the original path in `?path=` (see vercel.json); on a local
-/// run there is no rewrite and the request path is used as is.
-pub fn request_path(path: &str, query: Option<&str>) -> String {
-    let rewritten = query.and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("path=")));
-    match rewritten {
-        Some(p) => format!("/{}", percent_decode(p)),
-        None => percent_decode(path),
-    }
-}
-
-/// Answers a request for `path` (already percent-decoded).
+/// Answers a request for `path`, as it appears in the URL (percent-encoded).
 pub fn respond(path: &str) -> Reply {
-    let Some(target) = normalize(path) else {
+    let Some(target) = normalize(&percent_decode(path)) else {
         return not_found();
     };
-    if let Some(reply) = local_asset(&target) {
+    if let Some(reply) = asset(&target) {
         return reply;
     }
     let github = match GitHub::from_env() {
@@ -150,20 +136,49 @@ fn normalize(path: &str) -> Option<String> {
     Some(target)
 }
 
-/// Site assets (style sheet, KaTeX). On Vercel they are served straight from
-/// `public/` before the function is reached: this only matters on a local run.
-fn local_asset(target: &str) -> Option<Reply> {
-    if target != "style.css" && !target.starts_with("katex/") {
-        return None;
-    }
-    let content_type = match target.rsplit('.').next() {
+/// Embeds files of `public/` in the binary, so the function serves its own
+/// assets wherever it runs.
+macro_rules! assets {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/public/", $path)))),*]
+    };
+}
+
+/// Site assets: style sheet and KaTeX (math rendering).
+const ASSETS: &[(&str, &[u8])] = assets![
+    "style.css",
+    "katex/katex.min.css",
+    "katex/katex.min.js",
+    "katex/fonts/KaTeX_AMS-Regular.woff2",
+    "katex/fonts/KaTeX_Caligraphic-Bold.woff2",
+    "katex/fonts/KaTeX_Caligraphic-Regular.woff2",
+    "katex/fonts/KaTeX_Fraktur-Bold.woff2",
+    "katex/fonts/KaTeX_Fraktur-Regular.woff2",
+    "katex/fonts/KaTeX_Main-Bold.woff2",
+    "katex/fonts/KaTeX_Main-BoldItalic.woff2",
+    "katex/fonts/KaTeX_Main-Italic.woff2",
+    "katex/fonts/KaTeX_Main-Regular.woff2",
+    "katex/fonts/KaTeX_Math-BoldItalic.woff2",
+    "katex/fonts/KaTeX_Math-Italic.woff2",
+    "katex/fonts/KaTeX_SansSerif-Bold.woff2",
+    "katex/fonts/KaTeX_SansSerif-Italic.woff2",
+    "katex/fonts/KaTeX_SansSerif-Regular.woff2",
+    "katex/fonts/KaTeX_Script-Regular.woff2",
+    "katex/fonts/KaTeX_Size1-Regular.woff2",
+    "katex/fonts/KaTeX_Size2-Regular.woff2",
+    "katex/fonts/KaTeX_Size3-Regular.woff2",
+    "katex/fonts/KaTeX_Size4-Regular.woff2",
+    "katex/fonts/KaTeX_Typewriter-Regular.woff2",
+];
+
+fn asset(target: &str) -> Option<Reply> {
+    let (path, body) = ASSETS.iter().find(|(path, _)| *path == target)?;
+    let content_type = match path.rsplit('.').next() {
         Some("css") => "text/css; charset=utf-8",
         Some("js") => "text/javascript",
-        Some("woff2") => "font/woff2",
-        _ => return None,
+        _ => "font/woff2",
     };
-    let body = fs::read(Path::new("public").join(target)).ok()?;
-    Some(Reply::file(content_type, body))
+    Some(Reply::file(content_type, body.to_vec()))
 }
 
 // ---------- Routing ----------
@@ -558,10 +573,11 @@ mod tests {
     }
 
     #[test]
-    fn request_path_prefers_rewrite() {
-        assert_eq!(request_path("/api/site", Some("path=blueprint%2Fctlp.html")), "/blueprint/ctlp.html");
-        assert_eq!(request_path("/api/site", Some("x=1&path=")), "/");
-        assert_eq!(request_path("/nvidia%20noca.html", None), "/nvidia noca.html");
+    fn assets_are_embedded() {
+        assert!(asset("style.css").is_some());
+        assert!(asset("katex/fonts/KaTeX_Main-Regular.woff2").is_some());
+        assert!(asset("katex/LICENSE").is_none());
+        assert_eq!(percent_decode("/nvidia%20noca.html"), "/nvidia noca.html");
     }
 
     #[test]

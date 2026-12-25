@@ -9,7 +9,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ureq = "3"
 vercel_runtime = "2"
 
-# The Vercel function that serves every page of the site (see vercel.json).
+# Vercel's Rust builder runs `cargo build --bin <name>` with the name of the
+# binary whose path is src/main.rs.
 [[bin]]
 name = "site"
-path = "api/site.rs"
+path = "src/main.rs"
