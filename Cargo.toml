@@ -1,6 +1,15 @@
 [package]
-name = "notes"
+name = "md-interpreter"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+ureq = "3"
+vercel_runtime = "2"
+
+# The Vercel function that serves every page of the site (see vercel.json).
+[[bin]]
+name = "site"
+path = "api/site.rs"
